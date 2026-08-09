@@ -1,9 +1,18 @@
-"""Loss functions for Bayesian heteroscedastic classification.
+"""Loss functions for heteroscedastic classification.
 
-Implements a Monte Carlo approximation to the expected negative log-likelihood
-under learned aleatoric noise, combined with an L2-based KL divergence proxy
-for the evidence lower bound (ELBO) objective.
+Implements a Monte Carlo approximation to the expected cross-entropy under
+learned aleatoric (input-dependent) logit noise, following Kendall & Gal
+(2017), "What Uncertainties Do We Need in Bayesian Deep Learning for
+Computer Vision?".
+
+Weight-space regularisation (the KL-to-prior term of the variational
+objective) is handled by AdamW weight decay in the training script rather
+than being added to this loss. A previous version of this project summed
+the L2 norm of *all* parameters (including the pretrained backbone) into
+the loss, which collapsed the backbone toward zero — see README.
 """
+
+from __future__ import annotations
 
 import torch
 import torch.nn as nn
@@ -12,19 +21,24 @@ import torch.nn as nn
 class HeteroscedasticClassificationLoss(nn.Module):
     """Monte Carlo approximation of the expected cross-entropy under noise.
 
-    Samples logits from a Gaussian defined by the predicted mean and variance,
-    then averages the cross-entropy loss across samples. This formulation
-    allows the model to learn input-dependent (heteroscedastic) aleatoric
-    uncertainty.
+    Samples logits from a Gaussian defined by the predicted mean and variance
+    (reparameterization trick), then averages the cross-entropy across
+    samples. This lets the model learn input-dependent aleatoric uncertainty:
+    raising the predicted variance on ambiguous inputs lowers the expected
+    loss, so the variance head learns to flag noisy data.
 
     Args:
         num_samples: Number of Monte Carlo samples for the expectation.
+        class_weights: Optional per-class weights (shape ``(num_classes,)``)
+            for handling class imbalance.
     """
 
-    def __init__(self, num_samples: int = 10):
+    def __init__(
+        self, num_samples: int = 10, class_weights: torch.Tensor | None = None
+    ):
         super().__init__()
         self.num_samples = num_samples
-        self.loss_fn = nn.CrossEntropyLoss(reduction="none")
+        self.loss_fn = nn.CrossEntropyLoss(reduction="none", weight=class_weights)
 
     def forward(
         self, pred_mu: torch.Tensor, pred_var: torch.Tensor, target: torch.Tensor
@@ -47,36 +61,6 @@ class HeteroscedasticClassificationLoss(nn.Module):
             sampled_logits = pred_mu + std * epsilon
             expected_loss = expected_loss + self.loss_fn(sampled_logits, target)
         return (expected_loss / self.num_samples).mean()
-
-
-def compute_elbo_loss(
-    model: nn.Module,
-    x: torch.Tensor,
-    y: torch.Tensor,
-    criterion: HeteroscedasticClassificationLoss,
-    kl_weight: float = 1.0,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute the ELBO loss combining NLL and a KL divergence proxy.
-
-    Uses an isotropic Gaussian prior with unit variance, yielding a KL term
-    proportional to 0.5 * ||theta||^2 (equivalent to L2 weight decay).
-
-    Args:
-        model: The Bayesian ViT model.
-        x: Input image batch.
-        y: Ground-truth class labels.
-        criterion: Heteroscedastic NLL loss module.
-        kl_weight: Scaling factor for the KL term (controls regularization).
-
-    Returns:
-        Tuple of ``(elbo, nll, kl_div)`` tensors.
-    """
-    pred_mu, pred_var = model(x)
-    nll = criterion(pred_mu, pred_var, y)
-    l2_reg = sum(p.pow(2.0).sum() for p in model.parameters())
-    kl_div = 0.5 * l2_reg
-    elbo = nll + kl_weight * kl_div
-    return elbo, nll, kl_div
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 torch>=2.0.0
 torchvision>=0.15.0
-pyro-ppl>=1.8.6
 timm>=0.9.0
 kagglehub>=0.2.0
 pandas>=2.0.0

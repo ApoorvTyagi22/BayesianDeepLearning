@@ -5,6 +5,8 @@ decompose total predictive uncertainty into aleatoric and epistemic
 components at test time.
 """
 
+from __future__ import annotations
+
 import torch
 import torch.nn as nn
 
@@ -52,8 +54,16 @@ def mc_dropout_inference(
     preds_var = []
     for _ in range(T):
         mu, var = model(x)
-        mu = torch.nan_to_num(mu, nan=0.0)
-        var = torch.nan_to_num(var, nan=1e-6).clamp(min=1e-8)
+        # Fail loudly on non-finite outputs instead of masking them.
+        # (A previous version replaced NaNs with 0.0 here, which silently
+        # turned a diverged model into uniform predictions with zero
+        # epistemic variance.)
+        if not torch.isfinite(mu).all() or not torch.isfinite(var).all():
+            raise FloatingPointError(
+                "Model produced non-finite logits/variances. The model has "
+                "diverged or collapsed - inspect training before evaluating."
+            )
+        var = var.clamp(min=1e-8)
         preds_mu.append(mu.unsqueeze(0))
         preds_var.append(var.unsqueeze(0))
 
